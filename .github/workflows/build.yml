@@ -37,8 +37,6 @@ jobs:
             arch: aarch64_cortex-a72
           - sdk_target: bcm27xx/bcm2711
             arch: aarch64_cortex-a72
-          - sdk_target: ipq807x/ipq67xx
-            arch: aarch64_cortex-a53
           - sdk_target: ath79/nand
             arch: mips_24kc
           - sdk_target: sunxi/cortexa7
@@ -225,7 +223,7 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
-    if: always() && needs.build.result == 'success'
+    if: always() && !cancelled()
     permissions:
       contents: write
 
