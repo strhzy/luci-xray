@@ -1,0 +1,45 @@
+<%+header%>
+
+<h2><%:Xray Log%></h2>
+
+<div class="cbi-section">
+    <h3><%:Error Log%></h3>
+    <div class="cbi-section-node">
+        <pre id="error-log" style="max-height: 400px; overflow-y: auto; background: #1e1e1e; color: #d4d4d4; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 12px;"></pre>
+    </div>
+</div>
+
+<div class="cbi-section">
+    <h3><%:Access Log%></h3>
+    <div class="cbi-section-node">
+        <pre id="access-log" style="max-height: 400px; overflow-y: auto; background: #1e1e1e; color: #d4d4d4; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 12px;"></pre>
+    </div>
+</div>
+
+<div class="cbi-section">
+    <h3><%:Subscription Log%></h3>
+    <div class="cbi-section-node">
+        <pre id="sub-log" style="max-height: 200px; overflow-y: auto; background: #1e1e1e; color: #d4d4d4; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 12px;"></pre>
+    </div>
+</div>
+
+<script type="text/javascript">
+function loadLogs() {
+    XHR.get('<%=luci.dispatcher.build_url("admin/services/xray/get_status")%>', null,
+        function(x, data) {
+            // Load error log
+            XHR.get('<%=luci.dispatcher.build_url("admin services/xray/action")%>', {action: 'read_error_log'},
+                function(x, text) {
+                    document.getElementById('error-log').textContent = text || '<%:No log data%>';
+                }
+            );
+        }
+    );
+}
+
+// Auto-refresh logs
+loadLogs();
+setInterval(loadLogs, 10000);
+</script>
+
+<%+footer%>

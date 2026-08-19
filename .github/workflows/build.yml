@@ -1,0 +1,302 @@
+name: Build & Release IPK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      architectures:
+        description: 'Comma-separated architectures (empty = all)'
+        required: false
+        default: ''
+
+env:
+  PACKAGE_NAME: luci-app-xray
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk_target: x86/64
+            arch: x86_64
+            sdk_suffix: gcc-musl.Linux-x86_64
+          - sdk_target: armsr/armv8
+            arch: aarch64_cortex-a53
+            sdk_suffix: gcc-musl.Linux-x86_64
+          - sdk_target: ramips/mt7621
+            arch: mipsel_24kc
+            sdk_suffix: gcc-musl.Linux-x86_64
+          - sdk_target: mediatek/filogic
+            arch: aarch64_cortex-a53
+            sdk_suffix: gcc-musl.Linux-x86_64
+          - sdk_target: mvebu/cortexa72
+            arch: aarch64_cortex-a72
+            sdk_suffix: gcc-musl.Linux-x86_64
+          - sdk_target: bcm27xx/bcm2711
+            arch: aarch64_cortex-a72
+            sdk_suffix: gcc-musl.Linux-x86_64
+          - sdk_target: ipq807x/ipq67xx
+            arch: aarch64_cortex-a53
+            sdk_suffix: gcc-musl.Linux-x86_64
+          - sdk_target: ath79/nand
+            arch: mips_24kc
+            sdk_suffix: gcc-musl.Linux-x86_64
+          - sdk_target: sunxi/cortexa7
+            arch: arm_cortex-a7
+            sdk_suffix: gcc-musl.Linux-x86_64
+
+    name: Build ${{ matrix.arch }} (${{ matrix.sdk_target }})
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Filter architectures
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.architectures != ''
+        run: |
+          INPUT="${{ github.event.inputs.architectures }}"
+          if echo ",${INPUT}," | grep -q ",${{ matrix.arch }},"; then
+            echo "SKIP=false" >> $GITHUB_ENV
+          else
+            echo "SKIP=true" >> $GITHUB_ENV
+          fi
+
+      - name: Skip if filtered
+        if: env.SKIP == 'true'
+        run: echo "Skipping ${{ matrix.arch }}" && exit 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential libncurses5-dev gawk git \
+            subversion libz-dev python3-distutils python3-dev gettext \
+            unzip wget file rsync time
+
+      - name: Download OpenWrt SDK
+        run: |
+          set -e
+          SDK_TARGET="${{ matrix.sdk_target }}"
+          SDK_SUFFIX="${{ matrix.sdk_suffix }}"
+          SDK_BASE="https://downloads.openwrt.org/snapshots/targets"
+          SDK_URL="${SDK_BASE}/${SDK_TARGET}"
+
+          echo "=== Finding SDK for ${SDK_TARGET} ==="
+
+          # Fetch directory listing and find the SDK tarball name
+          LISTING=$(curl -fsSL "${SDK_URL}/" 2>/dev/null || true)
+
+          # Try multiple patterns to find the SDK tarball
+          SDK_DIR=$(echo "$LISTING" | grep -oE 'openwrt-sdk-[^"<>]+-'"${SDK_SUFFIX}" | head -1 || true)
+
+          if [ -z "$SDK_DIR" ]; then
+            echo "Listing page content:"
+            echo "$LISTING" | head -30
+            echo ""
+            echo "ERROR: Could not find SDK directory matching pattern"
+            exit 1
+          fi
+
+          SDK_TARBALL="${SDK_DIR}.tar.xz"
+          echo "Found SDK: ${SDK_DIR}"
+          echo "URL: ${SDK_URL}/${SDK_TARBALL}"
+
+          mkdir -p sdk
+          cd sdk
+
+          wget -q --show-progress "${SDK_URL}/${SDK_TARBALL}" -O "${SDK_TARBALL}"
+          echo "Extracting..."
+          tar xf "${SDK_TARBALL}"
+
+          # Verify extraction
+          if [ ! -d "${SDK_DIR}" ]; then
+            echo "ERROR: SDK directory ${SDK_DIR} not found after extraction"
+            ls -la
+            exit 1
+          fi
+
+          # Export SDK path
+          echo "SDK_PATH=${GITHUB_WORKSPACE}/sdk/${SDK_DIR}" >> $GITHUB_ENV
+          echo "Done. SDK contents:"
+          ls "${SDK_DIR}/" | head -20
+
+      - name: Prepare package source
+        run: |
+          SDK="${SDK_PATH}"
+          PKG="${SDK}/package/${PACKAGE_NAME}"
+
+          mkdir -p "${PKG}"
+          cp -r Makefile "${PKG}/"
+          cp -r root "${PKG}/"
+          cp -r luasrc "${PKG}/"
+
+          echo "=== Package structure ==="
+          find "${PKG}" -type f | sort
+
+      - name: Configure & build
+        run: |
+          SDK="${SDK_PATH}"
+          cd "${SDK}"
+
+          # Ensure feeds.conf has the repos we need
+          if ! grep -q 'src-git luci' feeds.conf.default; then
+            echo "src-git luci https://git.openwrt.org/feed/luci.git" >> feeds.conf.default
+          fi
+          if ! grep -q 'src-git packages' feeds.conf.default; then
+            echo "src-git packages https://git.openwrt.org/feed/packages.git" >> feeds.conf.default
+          fi
+
+          echo "=== feeds.conf.default ==="
+          cat feeds.conf.default
+
+          # Update and install feeds
+          ./scripts/feeds update -a 2>&1 | tail -20
+          ./scripts/feeds install -a 2>&1 | tail -20
+
+          # Create .config selecting only our package
+          cat > .config << EOF
+          CONFIG_PACKAGE_${PACKAGE_NAME}=y
+          CONFIG_PACKAGE_luci-base=y
+          CONFIG_PACKAGE_luci-compat=y
+          EOF
+
+          # Remove leading whitespace from heredoc
+          sed -i 's/^          //' .config
+
+          make defconfig
+
+          echo "=== Building ${PACKAGE_NAME} ==="
+          make package/${PACKAGE_NAME}/compile V=s -j$(nproc) 2>&1 | tail -100 || {
+            echo "Build failed, retrying single-threaded..."
+            make package/${PACKAGE_NAME}/compile V=s -j1 2>&1 | tail -200
+          }
+
+          echo "=== Build complete ==="
+
+      - name: Collect IPK files
+        id: collect
+        run: |
+          ARCH="${{ matrix.arch }}"
+          OUT="${GITHUB_WORKSPACE}/ipk/${ARCH}"
+          mkdir -p "${OUT}"
+
+          echo "Searching for built packages..."
+          find "${SDK_PATH}/bin" -name "*.ipk" -type f 2>/dev/null | sort || true
+
+          # Collect xray-related packages
+          find "${SDK_PATH}/bin" \( -name "*xray*" -o -name "luci-*xray*" \) -name "*.ipk" \
+            -exec cp -v {} "${OUT}/" \; 2>/dev/null || true
+
+          # Broader fallback
+          if [ -z "$(ls "${OUT}"/*.ipk 2>/dev/null)" ]; then
+            echo "No direct match, trying broader search..."
+            find "${SDK_PATH}/bin/packages" -name "*.ipk" -path "*luci*" \
+              -exec cp -v {} "${OUT}/" \; 2>/dev/null || true
+          fi
+
+          echo ""
+          echo "=== Collected packages ==="
+          ls -lh "${OUT}/" 2>/dev/null || echo "(none)"
+
+          FILE_COUNT=$(find "${OUT}" -name "*.ipk" 2>/dev/null | wc -l)
+          echo "file_count=${FILE_COUNT}" >> $GITHUB_OUTPUT
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipk-${{ matrix.arch }}
+          path: ipk/${{ matrix.arch }}/*.ipk
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-${{ matrix.arch }}
+          path: |
+            ${{ env.SDK_PATH }}/logs/
+            ${{ env.SDK_PATH }}/.config
+          if-no-files-found: ignore
+          retention-days: 3
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-ipk/
+          pattern: ipk-*
+          merge-multiple: true
+
+      - name: List packages
+        run: |
+          echo "=== All built IPK packages ==="
+          find all-ipk/ -name "*.ipk" -exec ls -lh {} \; 2>/dev/null || echo "No packages found"
+          echo ""
+          echo "Total: $(find all-ipk/ -name "*.ipk" 2>/dev/null | wc -l) files"
+
+      - name: Create release notes
+        run: |
+          cat > release_notes.md << 'NOTES'
+          ## luci-app-xray
+
+          LuCI application for Xray proxy with transparent proxy support.
+
+          ### Features
+          - Subscription management (vmess/vless/trojan/ss - base64 & JSON)
+          - GeoIP/GeoSite DAT file routing (Loyalsoldier dat)
+          - Transparent proxy (TPROXY)
+          - DNS redirection
+          - Auto-update subscriptions and DAT files
+
+          ### Installation
+          ```bash
+          opkg update
+          opkg install luci-app-xray_*.ipk
+          # if dependency issues:
+          opkg install luci-base luci-compat
+          ```
+
+          ### Usage
+          1. Services → Xray → Subscriptions: add URL, click Update
+          2. Proxy: enable transparent proxy, set bypass list
+          3. Routing: enable DAT for geo-based routing
+          4. Overview: Start Xray
+          NOTES
+          sed -i 's/^          //' release_notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          body_path: release_notes.md
+          files: all-ipk/**/*.ipk
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create release for manual trigger
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          body_path: release_notes.md
+          files: all-ipk/**/*.ipk
+          draft: false
+          prerelease: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true

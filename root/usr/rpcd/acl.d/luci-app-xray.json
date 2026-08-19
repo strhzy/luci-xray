@@ -1,0 +1,22 @@
+{
+    "luci-app-xray": {
+        "description": "Grant access to luci-app-xray",
+        "read": {
+            "file": {
+                "/usr/share/xray/*": ["read"],
+                "/etc/config/xray": ["read"],
+                "/var/log/xray/*": ["read"]
+            },
+            "uci": ["xray"]
+        },
+        "write": {
+            "file": {
+                "/usr/share/xray/subscribe.sh": ["exec"],
+                "/usr/share/xray/generate_config.sh": ["exec"],
+                "/usr/share/xray/update_dat.sh": ["exec"],
+                "/etc/init.d/xray": ["exec"]
+            },
+            "uci": ["xray"]
+        }
+    }
+}

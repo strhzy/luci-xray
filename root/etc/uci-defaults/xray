@@ -1,0 +1,72 @@
+#!/bin/sh
+
+# Create directories
+mkdir -p /usr/share/xray/servers
+mkdir -p /usr/share/xray/dat
+mkdir -p /var/log/xray
+mkdir -p /etc/xray
+
+# Set permissions
+chmod 755 /usr/share/xray/subscribe.sh
+chmod 755 /usr/share/xray/generate_config.sh
+chmod 755 /usr/share/xray/update_dat.sh
+chmod 755 /etc/init.d/xray
+
+# Create initial config if not exists
+if [ ! -f /etc/config/xray ]; then
+    uci batch <<-EOT
+        set xray.global=xray
+        set xray.global.enabled='0'
+        set xray.global.log_level='warning'
+        set xray.global.stats_enabled='1'
+        
+        set xray.proxy=xray
+        set xray.proxy.enabled='0'
+        set xray.proxy.mode='tproxy'
+        set xray.proxy.tcp_port='12345'
+        set xray.proxy.udp_port='12345'
+        set xray.proxy.tproxy_port='12345'
+        set xray.proxy.redir_port='12346'
+        set xray.proxy.tproxy_mark='0x01'
+        set xray.proxy.auto_detect_interface='1'
+        set xray.proxy.bypass_list='192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,127.0.0.0/8'
+        set xray.proxy.redirect_dns='1'
+        
+        set xray.dns=xray
+        set xray.dns.enabled='0'
+        set xray.dns.listen_ip='127.0.0.1'
+        set xray.dns.listen_port='1053'
+        set xray.dns.client_subdomain='dns.google'
+        set xray.dns.query_strategy='UseIP'
+        
+        set xray.logging=xray
+        set xray.logging.access_log='0'
+        set xray.logging.error_log='1'
+        set xray.logging.log_path='/var/log/xray'
+        
+        set xray.dat=xray
+        set xray.dat.enabled='0'
+        set xray.dat.geoip_url='https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat'
+        set xray.dat.geosite_url='https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat'
+        set xray.dat.auto_update='0'
+        set xray.dat.update_interval='48'
+        
+        set xray.outbound=xray
+        set xray.outbound.tag='proxy'
+        set xray.outbound.protocol='vmess'
+        set xray.outbound.address=''
+        set xray.outbound.port='443'
+        set xray.outbound.uuid=''
+        set xray.outbound.alter_id='0'
+        set xray.outbound.security='auto'
+        set xray.outbound.network='tcp'
+        set xray.outbound.path=''
+        set xray.outbound.host=''
+        set xray.outbound.server_name=''
+        set xray.outbound.tls_enabled='1'
+        
+        commit xray
+EOT
+fi
+
+exit 0

@@ -1,0 +1,99 @@
+<%+header%>
+
+<h2><%:Xray Overview%></h2>
+
+<div class="cbi-section">
+    <h3><%:Service Status%></h3>
+    <div class="cbi-section-node">
+        <table class="cbi-section-table">
+            <tr>
+                <td><strong><%:Status%></strong></td>
+                <td id="xray-status">...</td>
+            </tr>
+            <tr>
+                <td><strong><%:Enabled%></strong></td>
+                <td id="xray-enabled">...</td>
+            </tr>
+            <tr>
+                <td><strong><%:Server Count%></strong></td>
+                <td id="xray-servers">...</td>
+            </tr>
+            <tr>
+                <td><strong><%:Uptime%></strong></td>
+                <td id="xray-uptime">...</td>
+            </tr>
+        </table>
+    </div>
+</div>
+
+<div class="cbi-section">
+    <h3><%:Actions%></h3>
+    <div class="cbi-section-node">
+        <input type="button" class="cbi-button cbi-button-apply" value="<%:Start%>" onclick="doAction('start')" />
+        <input type="button" class="cbi-button cbi-button-reset" value="<%:Stop%>" onclick="doAction('stop')" />
+        <input type="button" class="cbi-button cbi-button-apply" value="<%:Restart%>" onclick="doAction('restart')" />
+        <br /><br />
+        <input type="button" class="cbi-button cbi-button-apply" value="<%:Update Subscriptions%>" onclick="doAction('update_subs')" />
+        <input type="button" class="cbi-button cbi-button-apply" value="<%:Update DAT%>" onclick="doAction('update_dat')" />
+    </div>
+</div>
+
+<div class="cbi-section">
+    <h3><%:Quick Info%></h3>
+    <div class="cbi-section-node">
+        <table class="cbi-section-table">
+            <tr>
+                <td><strong><%:Active Server%></strong></td>
+                <td id="xray-active-server">...</td>
+            </tr>
+            <tr>
+                <td><strong><%:Transparent Proxy%></strong></td>
+                <td id="xray-tproxy">...</td>
+            </tr>
+            <tr>
+                <td><strong><%:DAT Files%></strong></td>
+                <td id="xray-dat">...</td>
+            </tr>
+        </table>
+    </div>
+</div>
+
+<script type="text/javascript">
+function updateStatus() {
+    XHR.get('<%=luci.dispatcher.build_url("admin/services/xray/get_status")%>', null,
+        function(x, data) {
+            if (data) {
+                document.getElementById('xray-status').innerHTML = data.running ?
+                    '<span style="color:green"><strong><%:Running%></strong></span>' :
+                    '<span style="color:red"><strong><%:Stopped%></strong></span>';
+                document.getElementById('xray-enabled').innerHTML = data.enabled ?
+                    '<span style="color:green"><%:Yes%></span>' :
+                    '<span style="color:red"><%:No%></span>';
+                document.getElementById('xray-servers').innerHTML = data.server_count;
+                document.getElementById('xray-uptime').innerHTML = data.uptime || 'N/A';
+            }
+        }
+    );
+}
+
+function doAction(action) {
+    if (action === 'update_subs' || action === 'update_dat') {
+        if (!confirm('<%:This may take a while. Continue?%>')) return;
+    }
+    
+    XHR.get('<%=luci.dispatcher.build_url("admin/services/xray/action")%>', {action: action},
+        function(x, data) {
+            if (data && data.message) {
+                alert(data.message);
+            }
+            setTimeout(updateStatus, 2000);
+        }
+    );
+}
+
+// Update status every 5 seconds
+updateStatus();
+setInterval(updateStatus, 5000);
+</script>
+
+<%+footer%>

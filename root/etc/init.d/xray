@@ -1,0 +1,164 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=10
+
+USE_PROCD=1
+
+XRAY_BIN="/usr/bin/xray"
+XRAY_CONF="/etc/xray/config.json"
+XRAY_DIR="/usr/share/xray"
+XRAY_PID="/var/run/xray.pid"
+
+start_service() {
+    config_load xray
+    config_get_bool enabled global enabled 0
+    [ "$enabled" != "1" ] && return 0
+
+    echo "Starting Xray..."
+
+    # Generate config
+    /usr/share/xray/generate_config.sh generate
+
+    # Update subscriptions if needed
+    /usr/share/xray/subscribe.sh update
+
+    # Update DAT files if needed
+    /usr/share/xray/update_dat.sh
+
+    # Start xray with procd
+    procd_open_instance
+    procd_set_param command "$XRAY_BIN" run -c "$XRAY_CONF"
+    procd_set_param respawn 3600 5 5
+    procd_set_param file "$XRAY_CONF"
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+
+    # Setup transparent proxy
+    config_get_bool proxy_enabled proxy enabled 0
+    [ "$proxy_enabled" = "1" ] && setup_transparent_proxy
+
+    echo "Xray started"
+}
+
+stop_service() {
+    echo "Stopping Xray..."
+
+    # Remove transparent proxy rules
+    remove_transparent_proxy
+
+    procd_kill_instance "$XRAY_BIN" 2>/dev/null
+    rm -f "$XRAY_PID"
+
+    echo "Xray stopped"
+}
+
+setup_transparent_proxy() {
+    config_load xray
+    config_get tproxy_mark proxy tproxy_mark "0x01"
+    config_get tproxy_port proxy tproxy_port "12345"
+    config_get redir_port proxy redir_port "12346"
+    config_get bypass_list proxy bypass_list "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,127.0.0.0/8"
+    config_get_bool redirect_dns proxy redirect_dns 1
+
+    # Enable IP forwarding
+    echo 1 > /proc/sys/net/ipv4/ip_forward
+    sysctl -w net.ipv4.ip_forward=1
+
+    # Clean existing rules
+    iptables -t mangle -F XRAY 2>/dev/null
+    iptables -t mangle -N XRAY 2>/dev/null
+    iptables -t nat -F XRAY 2>/dev/null
+    iptables -t nat -N XRAY 2>/dev/null
+    iptables -t mangle -F XRAY 2>/dev/null
+    iptables -t mangle -N XRAY 2>/dev/null
+
+    # TPROXY rules for TCP
+    iptables -t mangle -A XRAY -p tcp -j TPROXY --on-port "$tproxy_port" --tproxy-mark "$tproxy_mark"
+    
+    # TPROXY rules for UDP  
+    iptables -t mangle -A XRAY -p udp -j TPROXY --on-port "$tproxy_port" --tproxy-mark "$tproxy_mark"
+
+    # Bypass list - direct connection
+    local IFS=','
+    for cidr in $bypass_list; do
+        cidr=$(echo "$cidr" | xargs)
+        [ -z "$cidr" ] && continue
+        iptables -t mangle -A XRAY -d "$cidr" -j RETURN 2>/dev/null
+    done
+
+    # Skip loopback
+    iptables -t mangle -A XRAY -o lo -j RETURN
+    iptables -t mangle -A XRAY -m mark --mark "$tproxy_mark" -j RETURN
+
+    # Apply to all interfaces
+    for iface in $(ip route show | awk '/default/ {print $5}' | sort -u); do
+        iptables -t mangle -A PREROUTING -p tcp -i "$iface" -j XRAY 2>/dev/null
+        iptables -t mangle -A PREROUTING -p udp -i "$iface" -j XRAY 2>/dev/null
+    done
+
+    # NAT rules for redirect
+    iptables -t nat -A XRAY -p tcp -j REDIRECT --to-ports "$redir_port"
+    
+    # DNS redirect
+    if [ "$redirect_dns" = "1" ]; then
+        iptables -t nat -A XRAY -p udp --dport 53 -j REDIRECT --to-port 5353
+    fi
+
+    for iface in $(ip route show | awk '/default/ {print $5}' | sort -u); do
+        iptables -t nat -A PREROUTING -p tcp -i "$iface" -j XRAY 2>/dev/null
+        iptables -t nat -A PREROUTING -p udp -i "$iface" -j XRAY 2>/dev/null
+    done
+
+    # Set up ip rule for marking
+    ip rule add fwmark "$tproxy_mark" table 100 2>/dev/null
+    ip route add local default dev lo table 100 2>/dev/null
+
+    echo "Transparent proxy enabled"
+}
+
+remove_transparent_proxy() {
+    config_load xray
+    config_get tproxy_mark proxy tproxy_mark "0x01"
+
+    # Remove iptables rules
+    iptables -t mangle -D PREROUTING -j XRAY 2>/dev/null
+    iptables -t mangle -F XRAY 2>/dev/null
+    iptables -t mangle -X XRAY 2>/dev/null
+    iptables -t nat -D PREROUTING -j XRAY 2>/dev/null
+    iptables -t nat -F XRAY 2>/dev/null
+    iptables -t nat -X XRAY 2>/dev/null
+
+    # Remove ip rule
+    ip rule del fwmark "$tproxy_mark" table 100 2>/dev/null
+    ip route del local default dev lo table 100 2>/dev/null
+
+    echo "Transparent proxy removed"
+}
+
+reload_service() {
+    stop
+    start
+}
+
+enable_service() {
+    config_load xray
+    config_get_bool enabled global enabled 0
+    [ "$enabled" = "1" ] && return 0
+    uci set xray.global.enabled=1
+    uci commit xray
+}
+
+disable_service() {
+    config_load xray
+    config_get_bool enabled global enabled 0
+    [ "$enabled" != "1" ] && return 0
+    uci set xray.global.enabled=0
+    uci commit xray
+    stop
+}
+
+service_triggers() {
+    procd_add_reload_trigger "xray"
+}
